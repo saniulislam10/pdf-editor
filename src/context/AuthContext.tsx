@@ -304,21 +304,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
-      // Save user session
+      // Save Google user locally as baseline fallback
       const { user: savedUser, token } = saveGoogleUserLocally(res.user);
+
+      // Verify Google access token with backend server and obtain a real DB session + role
+      const syncRes = await safeFetch<{ success?: boolean; user?: User; token?: string; error?: string }>(
+        '/api/auth/google/sync',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user: savedUser, token }),
+        }
+      );
+
+      if (syncRes.isJson) {
+        if (!syncRes.ok) {
+          return {
+            success: false,
+            error: syncRes.data?.error || 'Could not verify Google sign-in with the server.',
+          };
+        }
+        if (syncRes.data?.token) {
+          localStorage.setItem(TOKEN_STORAGE_KEY, syncRes.data.token);
+        }
+        if (syncRes.data?.user) {
+          setUser(syncRes.data.user);
+        } else {
+          setUser(savedUser);
+        }
+        setIsAuthModalOpen(false);
+        return { success: true };
+      }
+
+      // Offline / static hosting fallback
       if (token) {
         localStorage.setItem(TOKEN_STORAGE_KEY, token);
       }
       setUser(savedUser);
       setIsAuthModalOpen(false);
-
-      // If backend server is active, notify it of the session asynchronously
-      safeFetch('/api/auth/google/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user: savedUser, token }),
-      }).catch(() => {});
-
       return { success: true };
     } catch (err: any) {
       console.error('Failed to sign in with Google:', err);

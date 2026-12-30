@@ -228,7 +228,7 @@ async function adminFetch<T>(url: string, init: RequestInit = {}): Promise<{ sta
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ currentSubPath, onNavigateSubPath }) => {
-  const { user, loading: authLoading, openAuthModal } = useAuth();
+  const { user, loading: authLoading, openAuthModal, refreshUser } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [analyticsDays, setAnalyticsDays] = useState<7 | 30 | 90>(30);
@@ -507,12 +507,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentSubPath, onNaviga
               which currently has the <span className="font-mono font-bold">user</span> role.
             </p>
             <p className="text-xs text-zinc-400 leading-relaxed pt-1">
-              To grant admin access, set <span className="font-mono text-zinc-600 dark:text-zinc-300">ADMIN_EMAIL</span> in your server environment variables and sign in again with email/password or server-side Google OAuth.
+              Add <span className="font-mono text-zinc-600 dark:text-zinc-300">ADMIN_EMAIL</span> set to{' '}
+              <span className="font-mono text-zinc-600 dark:text-zinc-300">{user?.email || 'your email'}</span>{' '}
+              in Settings → Secrets, restart the app, then click Re-check Access.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => loadActiveTabData(true)}
+            onClick={async () => {
+              await refreshUser();
+              loadActiveTabData(true);
+            }}
             className="px-5 py-2.5 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-bold text-xs rounded-xl cursor-pointer hover:opacity-90 transition-opacity"
           >
             Re-check Access

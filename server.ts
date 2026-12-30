@@ -548,31 +548,34 @@ const handleGoogleCallback = async (req: Request, res: Response) => {
 app.get(['/auth/callback', '/auth/callback/'], handleGoogleCallback);
 
 // ==========================================
-// 10. Sync Google User (Client-Side GIS flow)
+// 10. Sync Google User (Client-Side GIS flow — verified server-side via Google userinfo API)
 // ==========================================
-app.post('/api/auth/google/sync', (req, res) => {
+app.post('/api/auth/google/sync', async (req, res) => {
   try {
-    const { user } = req.body;
-    if (!user || !user.email) {
-      return res.status(400).json({ error: 'User data is required' });
+    const accessToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!accessToken) {
+      return res.status(401).json({ error: 'Google access token is required for server verification.' });
     }
 
-    const googleId = typeof user.id === 'string' ? user.id.replace(/^goog_/, '') : '';
+    // Verify token directly with Google's official userinfo endpoint — never trust client-supplied profile fields
+    const profile = await fetchGoogleUserProfile(accessToken);
+    if (!profile?.email || !profile?.sub) {
+      return res.status(401).json({ error: 'Google did not return a valid account profile.' });
+    }
+    if (profile.email_verified === false) {
+      return res.status(401).json({ error: 'Your Google email address is not verified.' });
+    }
+
     const dbUser = createOrUpdateGoogleUser(
-      googleId,
-      String(user.email),
-      typeof user.name === 'string' && user.name.trim() ? user.name.trim() : String(user.email).split('@')[0],
-      typeof user.avatar_url === 'string' ? user.avatar_url : null,
-      { verifiedByServerOAuth: false }
+      profile.sub,
+      profile.email,
+      profile.name || profile.email.split('@')[0],
+      profile.picture || null,
+      { verifiedByServerOAuth: true }
     );
 
     if (dbUser.status === 'suspended') {
-      return res.status(403).json({ error: 'Your account has been suspended.' });
-    }
-
-    // Never issue an admin session from an unverified client-supplied sync payload
-    if (dbUser.role === 'admin') {
-      return res.status(200).json({ success: true, skipped: true });
+      return res.status(403).json({ error: 'Your account has been suspended. Please contact an administrator.' });
     }
 
     const sessionToken = createSession(dbUser.id, req.headers['user-agent'], req.ip);
@@ -581,7 +584,7 @@ app.post('/api/auth/google/sync', (req, res) => {
     return res.json({ success: true, user: sanitizeUser(dbUser), token: sessionToken });
   } catch (err: any) {
     console.error('Google sync error:', err);
-    return res.status(500).json({ error: 'Failed to sync Google user' });
+    return res.status(401).json({ error: 'Failed to verify Google sign-in token.' });
   }
 });
 

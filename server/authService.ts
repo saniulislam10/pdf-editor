@@ -196,7 +196,8 @@ export function getSessionUser(token: string): SanitizedUser | null {
   if (!user) return null;
   if (user.status === 'suspended') return null;
 
-  return sanitizeUser(user);
+  const synced = syncAdminRoleForVerifiedUser(user);
+  return sanitizeUser(synced);
 }
 
 export function deleteSession(token: string): void {
