@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import Tesseract from 'tesseract.js';
 import { cn } from '../utils/utils';
+import { trackToolEvent } from '../utils/analytics';
 
 // Set worker source
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
@@ -620,6 +621,7 @@ export const PDFEditor: React.FC<{ file: File; onBack: () => void }> = ({ file, 
   }, [selectedId, elements]);
 
   const handleSave = async () => {
+    const startedAt = performance.now();
     try {
       setIsExporting(true);
       const existingPdfBytes = await file.arrayBuffer();
@@ -684,6 +686,21 @@ export const PDFEditor: React.FC<{ file: File; onBack: () => void }> = ({ file, 
 
       const pdfBytes = await pdfLibDoc.save({ useObjectStreams: false });
       const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const durationMs = Math.round(performance.now() - startedAt);
+      const editCount = Object.values(elements).reduce<number>(
+        (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
+        0
+      );
+
+      trackToolEvent({
+        tool: 'edit',
+        action: `Exported edited PDF (${editCount} edit${editCount === 1 ? '' : 's'})`,
+        fileName: file.name,
+        originalBytes: file.size,
+        outputBytes: blob.size,
+        durationMs,
+      });
+
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

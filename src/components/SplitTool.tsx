@@ -24,6 +24,7 @@ import {
 import confetti from 'canvas-confetti';
 import { formatBytes, cn } from '../utils/utils';
 import { ToolInstructions } from './ToolInstructions';
+import { trackToolEvent } from '../utils/analytics';
 
 type SplitMode = 'range' | 'all' | 'odd-even';
 
@@ -157,9 +158,22 @@ export const SplitTool: React.FC = () => {
   const handleSplit = async () => {
     if (files.length === 0 || !range.trim()) return;
     setProcessing(true);
+    const startedAt = performance.now();
     try {
       const buffer = await files[0].arrayBuffer();
       const splitBuffers = await splitPDF(buffer, range, numbering);
+      const durationMs = Math.round(performance.now() - startedAt);
+      const outputBytes = splitBuffers.reduce((acc, b) => acc + b.length, 0);
+
+      trackToolEvent({
+        tool: 'split',
+        action: `Split into ${splitBuffers.length} PDF${splitBuffers.length === 1 ? '' : 's'}`,
+        fileName: files[0].name,
+        originalBytes: files[0].size,
+        outputBytes,
+        durationMs,
+      });
+
       setResults(splitBuffers);
       confetti({
         particleCount: 100,

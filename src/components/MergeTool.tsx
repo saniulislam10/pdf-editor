@@ -25,6 +25,7 @@ import confetti from 'canvas-confetti';
 import { mergePDFs } from '../utils/pdfOperations';
 import { formatBytes, cn } from '../utils/utils';
 import { ToolInstructions } from './ToolInstructions';
+import { trackToolEvent } from '../utils/analytics';
 
 // Configure pdfjs worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
@@ -185,16 +186,28 @@ export const MergeTool: React.FC = () => {
   const handleMerge = async () => {
     if (files.length < 2) return;
     setProcessing(true);
+    const startedAt = performance.now();
     try {
       const buffers = await Promise.all(files.map(f => f.arrayBuffer()));
       const mergedBuffer = await mergePDFs(buffers);
       const blob = new Blob([mergedBuffer], { type: 'application/pdf' });
+      const durationMs = Math.round(performance.now() - startedAt);
+      const totalInputBytes = files.reduce((acc, f) => acc + f.size, 0);
       
       // Calculate total page count for feedback
       const totalPages = files.reduce((acc, file) => {
         const thumb = thumbnails[getFileKey(file)];
         return acc + (thumb?.pageCount || 1);
       }, 0);
+
+      trackToolEvent({
+        tool: 'merge',
+        action: `Merged ${files.length} PDFs (${totalPages} pages)`,
+        fileName: `merged_${files.length}_documents.pdf`,
+        originalBytes: totalInputBytes,
+        outputBytes: blob.size,
+        durationMs,
+      });
 
       setMergedPageCount(totalPages);
       setMergedBlob(blob);

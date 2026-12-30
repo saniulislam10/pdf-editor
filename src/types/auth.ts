@@ -4,6 +4,9 @@ export interface User {
   name: string;
   avatar_url: string | null;
   provider: 'email' | 'google';
+  role?: 'user' | 'admin';
+  status?: 'active' | 'suspended';
+  last_login_at?: number | null;
   created_at: number;
 }
 

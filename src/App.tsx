@@ -24,7 +24,9 @@ import {
   LogOut,
   ScanText,
   PenTool,
-  Server
+  Server,
+  Loader2,
+  LayoutDashboard
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils/utils';
@@ -47,16 +49,16 @@ import { ResetPasswordModal } from './components/ResetPasswordModal';
 import { UserProfile } from './components/UserProfile';
 import { NotFound } from './components/NotFound';
 import { useAuth } from './context/AuthContext';
+import { trackPageView, trackPageDuration } from './utils/analytics';
 
 type ToolType = 'home' | 'compress' | 'merge' | 'split' | 'remove' | 'edit' | 'rotate' | 'convert' | 'pdf-to-jpg' | 'security' | 'watermark' | 'account' | 'admin' | 'admin-users' | 'admin-analytics' | 'not-found';
 
 const getToolFromPath = (pathname: string): ToolType => {
   const clean = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
   if (!clean || clean === 'home') return 'home';
-  if (clean === 'admin') return 'admin';
+  if (clean === 'admin' || clean === 'admin/dashboard') return 'admin';
   if (clean === 'admin/users' || clean === 'admin-users') return 'admin-users';
   if (clean === 'admin/analytics' || clean === 'admin-analytics') return 'admin-analytics';
-  if (clean.startsWith('admin')) return 'admin';
 
   const validTools: Record<string, ToolType> = {
     'compress': 'compress',
@@ -77,6 +79,47 @@ const getToolFromPath = (pathname: string): ToolType => {
     return validTools[clean];
   }
   return 'not-found';
+};
+
+const getPathFromTool = (toolId: ToolType): string => {
+  switch (toolId) {
+    case 'home': return '/';
+    case 'admin': return '/admin';
+    case 'admin-users': return '/admin/users';
+    case 'admin-analytics': return '/admin/analytics';
+    case 'pdf-to-jpg': return '/pdf-to-jpg';
+    default: return `/${toolId}`;
+  }
+};
+
+const isPublicTool = (toolId: ToolType): boolean => {
+  return (
+    toolId === 'home' ||
+    toolId === 'account' ||
+    toolId === 'not-found' ||
+    toolId === 'admin' ||
+    toolId === 'admin-users' ||
+    toolId === 'admin-analytics'
+  );
+};
+
+const TOOL_TITLES: Record<ToolType, string> = {
+  home: 'PDF Craft - All-in-One PDF Toolkit',
+  compress: 'Compress PDF | PDF Craft',
+  merge: 'Merge PDF | PDF Craft',
+  split: 'Split PDF | PDF Craft',
+  remove: 'Remove Pages | PDF Craft',
+  edit: 'Edit PDF | PDF Craft',
+  rotate: 'Rotate PDF | PDF Craft',
+  convert: 'JPG to PDF | PDF Craft',
+  'pdf-to-jpg': 'PDF to JPG | PDF Craft',
+  security: 'PDF Security | PDF Craft',
+  watermark: 'Watermark PDF | PDF Craft',
+  account: 'My Account | PDF Craft',
+  admin: 'Admin Dashboard | PDF Craft',
+  'admin-users': 'Admin Users | PDF Craft',
+  'admin-analytics': 'Admin Analytics | PDF Craft',
+  'not-found': 'Page Not Found | PDF Craft',
 };
 
 export default function App() {
@@ -125,10 +168,85 @@ export default function App() {
   }, [isDarkMode]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [editorFile, setEditorFile] = useState<File | null>(null);
-  const { user, logout, openAuthModal } = useAuth();
+  const { user, loading: authLoading, logout, openAuthModal } = useAuth();
   const [isUserDropdownOpen, setIsUserDropdownOpen] = useState(false);
   const [pendingTool, setPendingTool] = useState<ToolType | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const prevUserRef = useRef(user);
+
+  const navigateTo = (toolId: ToolType, customPath?: string) => {
+    const targetPath = customPath || getPathFromTool(toolId);
+    setActiveTool(toolId);
+    setCurrentPath(targetPath);
+    if (toolId !== 'edit') setEditorFile(null);
+    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath);
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  // Update page title when active route changes
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.title = TOOL_TITLES[activeTool] || 'PDF Craft';
+    }
+  }, [activeTool]);
+
+  // Track real page views and route duration in SQLite (excludes /admin*)
+  const activeViewRef = useRef<{ id: string | null; startedAt: number; path: string }>({
+    id: null,
+    startedAt: Date.now(),
+    path: '',
+  });
+  useEffect(() => {
+    let cancelled = false;
+    const pathToTrack = getPathFromTool(activeTool);
+
+    // Flush duration for previous view before starting next
+    if (activeViewRef.current.id) {
+      trackPageDuration(activeViewRef.current.id, Date.now() - activeViewRef.current.startedAt);
+      activeViewRef.current.id = null;
+    }
+
+    if (activeTool === 'not-found' || pathToTrack === '/admin' || pathToTrack.startsWith('/admin/')) {
+      return;
+    }
+
+    const startedAt = Date.now();
+    activeViewRef.current = { id: null, startedAt, path: pathToTrack };
+
+    trackPageView(pathToTrack).then((viewId) => {
+      if (!cancelled && viewId) {
+        activeViewRef.current = { id: viewId, startedAt, path: pathToTrack };
+      }
+    });
+
+    const flushBeacon = () => {
+      if (activeViewRef.current.id) {
+        trackPageDuration(activeViewRef.current.id, Date.now() - activeViewRef.current.startedAt, true);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushBeacon();
+      }
+    };
+
+    window.addEventListener('beforeunload', flushBeacon);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('beforeunload', flushBeacon);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (activeViewRef.current.id) {
+        trackPageDuration(activeViewRef.current.id, Date.now() - activeViewRef.current.startedAt);
+        activeViewRef.current.id = null;
+      }
+    };
+  }, [activeTool]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -151,20 +269,24 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // When user signs in, if they attempted to open a tool, automatically open it
+  // When user signs in, if they attempted to open a tool, automatically navigate to it
   useEffect(() => {
     if (user && pendingTool) {
-      setActiveTool(pendingTool);
+      navigateTo(pendingTool);
       setPendingTool(null);
     }
   }, [user, pendingTool]);
 
-  // If user logs out while in a tool, return to home
+  // Only redirect to home when a previously signed-in user signs out while on a protected tool route.
+  // Never redirect on initial page load or for /admin, /admin/*, /account, or 404 routes.
   useEffect(() => {
-    if (!user && activeTool !== 'home' && activeTool !== 'account' && activeTool !== 'not-found') {
-      setActiveTool('home');
+    if (authLoading) return;
+    const wasLoggedIn = Boolean(prevUserRef.current);
+    prevUserRef.current = user;
+    if (wasLoggedIn && !user && !isPublicTool(activeTool)) {
+      navigateTo('home');
     }
-  }, [user, activeTool]);
+  }, [user, authLoading, activeTool]);
 
   const tools = [
     { id: 'compress', name: 'Compress PDF', icon: <Zap className="w-6 h-6" />, description: 'Reduce file size while keeping high quality.', color: 'bg-red-600' },
@@ -181,12 +303,7 @@ export default function App() {
 
   const handleSelectTool = (toolId: ToolType) => {
     if (toolId === 'home') {
-      setActiveTool('home');
-      setEditorFile(null);
-      if (window.location.pathname !== '/') {
-        window.history.pushState(null, '', '/');
-        setCurrentPath('/');
-      }
+      navigateTo('home', '/');
       return;
     }
     if (toolId === 'not-found') {
@@ -195,19 +312,15 @@ export default function App() {
     }
     if (toolId === 'account') {
       if (!user) {
+        setPendingTool('account');
         openAuthModal('login', 'Please sign in to view your account profile.');
         return;
       }
-      setActiveTool('account');
-      window.history.pushState(null, '', '/account');
-      setCurrentPath('/account');
+      navigateTo('account', '/account');
       return;
     }
     if (toolId === 'admin' || toolId === 'admin-users' || toolId === 'admin-analytics') {
-      setActiveTool(toolId);
-      const subPath = toolId === 'admin-users' ? '/admin/users' : toolId === 'admin-analytics' ? '/admin/analytics' : '/admin';
-      window.history.pushState(null, '', subPath);
-      setCurrentPath(subPath);
+      navigateTo(toolId);
       return;
     }
 
@@ -218,17 +331,22 @@ export default function App() {
       openAuthModal('login', `Please sign in or create an account to use ${toolObj?.name || 'this tool'}.`);
       return;
     }
-    setActiveTool(toolId);
-    if (toolId !== 'edit') setEditorFile(null);
-
-    const routePath = toolId === 'pdf-to-jpg' ? '/pdf-to-jpg' : `/${toolId}`;
-    window.history.pushState(null, '', routePath);
-    setCurrentPath(routePath);
+    navigateTo(toolId);
   };
 
   const renderTool = () => {
-    // If not logged in and trying to access any tool (exclude not-found)
-    if (!user && activeTool !== 'home' && activeTool !== 'account' && activeTool !== 'not-found') {
+    // Wait for session check before showing Login Required on protected tool routes
+    if (authLoading && !isPublicTool(activeTool)) {
+      return (
+        <div className="max-w-md mx-auto py-16 px-8 text-center space-y-4">
+          <Loader2 className="w-8 h-8 animate-spin text-red-600 mx-auto" />
+          <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">Loading workspace...</p>
+        </div>
+      );
+    }
+
+    // If not logged in and trying to access any protected tool (exclude home, account, not-found, and admin routes)
+    if (!user && !isPublicTool(activeTool)) {
       const currentToolObj = tools.find(t => t.id === activeTool);
       return (
         <div className="max-w-md mx-auto py-12 px-8 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl shadow-xl text-center space-y-6">
@@ -289,9 +407,7 @@ export default function App() {
           <AdminPanel
             currentSubPath={currentPath}
             onNavigateSubPath={(subPath) => {
-              window.history.pushState(null, '', subPath);
-              setCurrentPath(subPath);
-              setActiveTool(getToolFromPath(subPath));
+              navigateTo(getToolFromPath(subPath), subPath);
             }}
           />
         );
@@ -333,7 +449,7 @@ export default function App() {
           </div>
         );
       case 'account':
-        return <UserProfile onBack={() => setActiveTool('home')} />;
+        return <UserProfile onBack={() => navigateTo('home')} />;
       default: return null;
     }
   };
@@ -344,7 +460,7 @@ export default function App() {
       <nav className="sticky top-0 z-50 bg-white/80 dark:bg-zinc-900/80 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between h-16 items-center">
-            <div className="flex items-center gap-2 cursor-pointer" onClick={() => setActiveTool('home')}>
+            <div className="flex items-center gap-2 cursor-pointer" onClick={() => navigateTo('home')}>
               <div className="bg-red-600 p-1.5 rounded-lg shadow-lg shadow-red-600/20">
                 <FileText className="w-6 h-6 text-white" />
               </div>
@@ -426,7 +542,7 @@ export default function App() {
                         <button
                           id="user-profile-menu-item"
                           onClick={() => {
-                            setActiveTool('account');
+                            handleSelectTool('account');
                             setIsUserDropdownOpen(false);
                           }}
                           className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer text-left"
@@ -454,7 +570,7 @@ export default function App() {
                           onClick={() => {
                             logout();
                             setIsUserDropdownOpen(false);
-                            if (activeTool === 'account') setActiveTool('home');
+                            if (activeTool === 'account') navigateTo('home');
                           }}
                           className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer text-left"
                         >
@@ -523,7 +639,7 @@ export default function App() {
                   <div className="flex gap-2 pt-1">
                     <button
                       onClick={() => {
-                        setActiveTool('account');
+                        handleSelectTool('account');
                         setIsMenuOpen(false);
                       }}
                       className="flex-1 py-2 text-xs font-bold bg-white dark:bg-zinc-700 text-zinc-800 dark:text-zinc-100 rounded-xl shadow-xs"
@@ -606,6 +722,21 @@ export default function App() {
                   )}
                 </button>
               ))}
+              <button
+                onClick={() => {
+                  handleSelectTool('admin');
+                  setIsMenuOpen(false);
+                }}
+                className="w-full flex items-center justify-between p-4 rounded-2xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/80 dark:border-red-900/50"
+              >
+                <div className="flex items-center gap-4">
+                  <div className="p-2 rounded-lg text-white bg-zinc-900 dark:bg-zinc-700">
+                    <LayoutDashboard className="w-6 h-6" />
+                  </div>
+                  <span className="font-bold text-zinc-900 dark:text-zinc-100">Admin Panel</span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-red-600 dark:text-red-400" />
+              </button>
             </div>
           </motion.div>
         )}
@@ -764,7 +895,19 @@ export default function App() {
               <a href="#" className="hover:text-zinc-900 dark:hover:text-zinc-100">Privacy</a>
               <a href="#" className="hover:text-zinc-900 dark:hover:text-zinc-100">Contact</a>
             </div>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center justify-center gap-4">
+              <a
+                id="footer-admin-panel-btn"
+                href="/admin"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleSelectTool('admin');
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-zinc-900 hover:bg-red-600 dark:bg-zinc-800 dark:hover:bg-red-600 text-white text-xs font-bold rounded-xl transition-colors shadow-sm cursor-pointer"
+              >
+                <LayoutDashboard className="w-3.5 h-3.5" />
+                <span>Go to Panel</span>
+              </a>
               <a href="#" className="p-2 bg-zinc-100 dark:bg-zinc-800 rounded-full hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors">
                 <Github className="w-5 h-5" />
               </a>

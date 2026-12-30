@@ -5,6 +5,7 @@ import { formatBytes } from '../utils/utils';
 import { Zap, Download, CheckCircle2, AlertCircle, FileText, Sliders, Sparkles, RotateCcw } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { ToolInstructions } from './ToolInstructions';
+import { trackToolEvent } from '../utils/analytics';
 
 export const CompressionTool: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
@@ -15,12 +16,24 @@ export const CompressionTool: React.FC = () => {
   const handleCompress = async () => {
     if (files.length === 0) return;
     setProcessing(true);
+    const startedAt = performance.now();
     try {
       const file = files[0];
       const buffer = await file.arrayBuffer();
       const compressedBuffer = await compressPDF(buffer, level);
       const blob = new Blob([compressedBuffer], { type: 'application/pdf' });
-      
+      const durationMs = Math.round(performance.now() - startedAt);
+      const pct = file.size > 0 ? Math.round((1 - blob.size / file.size) * 100) : 0;
+
+      trackToolEvent({
+        tool: 'compress',
+        action: pct > 0 ? `Compressed (${level}, -${pct}%)` : `Compressed (${level})`,
+        fileName: file.name,
+        originalBytes: file.size,
+        outputBytes: blob.size,
+        durationMs,
+      });
+
       setResult({
         original: file.size,
         compressed: blob.size,

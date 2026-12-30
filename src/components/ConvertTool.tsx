@@ -5,6 +5,7 @@ import { Image, Download, Loader2, Check, FileImage, Layers, Sparkles, Trash2, P
 import confetti from 'canvas-confetti';
 import { formatBytes } from '../utils/utils';
 import { ToolInstructions } from './ToolInstructions';
+import { trackToolEvent } from '../utils/analytics';
 
 export const ConvertTool: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
@@ -14,6 +15,7 @@ export const ConvertTool: React.FC = () => {
   const handleJpgToPdf = async () => {
     if (files.length === 0) return;
     setProcessing(true);
+    const startedAt = performance.now();
     try {
       const pdfDoc = await PDFDocument.create();
       
@@ -44,6 +46,18 @@ export const ConvertTool: React.FC = () => {
 
       const pdfBytes = await pdfDoc.save({ useObjectStreams: false });
       const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const durationMs = Math.round(performance.now() - startedAt);
+      const totalInputBytes = files.reduce((acc, f) => acc + f.size, 0);
+
+      trackToolEvent({
+        tool: 'convert',
+        action: `Converted ${files.length} image${files.length === 1 ? '' : 's'} to PDF`,
+        fileName: 'converted_document.pdf',
+        originalBytes: totalInputBytes,
+        outputBytes: blob.size,
+        durationMs,
+      });
+
       setResultBlob(blob);
       confetti({
         particleCount: 100,

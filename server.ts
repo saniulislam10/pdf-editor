@@ -18,8 +18,22 @@ import {
   createPasswordResetToken,
   resetPasswordWithToken,
   updateUserPassword,
-  createOrUpdateGoogleUser
+  createOrUpdateGoogleUser,
+  syncAdminRoleForVerifiedUser
 } from './server/authService';
+import {
+  ALLOWED_TOOLS,
+  sanitizeRoutePath,
+  classifyTrafficSource,
+  recordPageView,
+  updatePageViewDuration,
+  recordToolEvent,
+  getAdminDashboardStats,
+  getAdminUsers,
+  updateUserStatus,
+  deleteUserById,
+  getAdminAnalytics
+} from './server/analyticsService';
 import {
   determineRedirectUri,
   buildGoogleAuthUrl,
@@ -36,7 +50,8 @@ initDatabase();
 const app = express();
 const PORT = 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
+app.use(express.text({ type: 'text/plain', limit: '20kb' }));
 app.use(cookieParser());
 
 // Cookie configuration for cross-origin iframe + modern HTTPS
@@ -74,6 +89,64 @@ function requireAuth(req: Request, res: Response, next: NextFunction) {
   (req as any).user = user;
   (req as any).sessionToken = token;
   next();
+}
+
+// Verify Origin matches host on cookie-authenticated mutations (CSRF defense)
+function verifySameOriginForCookieMutation(req: Request, res: Response, next: NextFunction) {
+  const hasBearer = Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
+  if (hasBearer) {
+    return next();
+  }
+  const origin = req.headers.origin;
+  if (!origin) {
+    return next();
+  }
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const requestHost = (req.headers['x-forwarded-host'] as string || req.headers.host || '').split(',')[0].trim().toLowerCase();
+    const appUrlHost = process.env.APP_URL ? new URL(process.env.APP_URL).host.toLowerCase() : '';
+    if (originHost === requestHost || (appUrlHost && originHost === appUrlHost)) {
+      return next();
+    }
+    return res.status(403).json({ error: 'Cross-origin request rejected' });
+  } catch {
+    return res.status(403).json({ error: 'Invalid request origin' });
+  }
+}
+
+// Admin authorization middleware
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  requireAuth(req, res, () => {
+    const user = (req as any).user;
+    if (!user || user.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator access required' });
+    }
+    next();
+  });
+}
+
+// Helper to parse JSON body even when sent as text/plain (navigator.sendBeacon)
+function parseBody(req: Request): Record<string, any> {
+  if (req.body && typeof req.body === 'object') {
+    return req.body;
+  }
+  if (typeof req.body === 'string' && req.body.trim()) {
+    try {
+      const parsed = JSON.parse(req.body);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+// Helper to resolve optional authenticated user id without rejecting anonymous traffic
+function getOptionalUserId(req: Request): string | null {
+  const token = getSessionToken(req);
+  if (!token) return null;
+  const user = getSessionUser(token);
+  return user ? user.id : null;
 }
 
 // ==========================================
@@ -131,6 +204,10 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
+    if (user.status === 'suspended') {
+      return res.status(403).json({ error: 'Your account has been suspended. Please contact an administrator.' });
+    }
+
     if (!user.password_hash) {
       return res.status(400).json({ 
         error: 'This account was created with Google Sign In. Please use "Continue with Google".' 
@@ -142,11 +219,12 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const sessionToken = createSession(user.id, req.headers['user-agent'], req.ip);
+    const syncedUser = syncAdminRoleForVerifiedUser(user);
+    const sessionToken = createSession(syncedUser.id, req.headers['user-agent'], req.ip);
 
     res.cookie(COOKIE_NAME, sessionToken, COOKIE_OPTIONS);
     return res.json({
-      user: sanitizeUser(user),
+      user: sanitizeUser(syncedUser),
       token: sessionToken,
       message: 'Logged in successfully',
     });
@@ -359,13 +437,18 @@ const handleGoogleCallback = async (req: Request, res: Response) => {
     // Fetch user profile from Google
     const profile = await fetchGoogleUserProfile(tokens.access_token);
 
-    // Create or link user in database
+    // Create or link user in database (verified server-side OAuth may grant configured ADMIN_EMAIL)
     const user = createOrUpdateGoogleUser(
       profile.sub,
       profile.email,
       profile.name || profile.email.split('@')[0],
-      profile.picture
+      profile.picture,
+      { verifiedByServerOAuth: true }
     );
+
+    if (user.status === 'suspended') {
+      return res.status(403).send('Your account has been suspended.');
+    }
 
     // Create session
     const sessionToken = createSession(user.id, req.headers['user-agent'], req.ip);
@@ -474,13 +557,23 @@ app.post('/api/auth/google/sync', (req, res) => {
       return res.status(400).json({ error: 'User data is required' });
     }
 
-    const googleId = user.id?.replace(/^goog_/, '') || '';
+    const googleId = typeof user.id === 'string' ? user.id.replace(/^goog_/, '') : '';
     const dbUser = createOrUpdateGoogleUser(
       googleId,
-      user.email,
-      user.name || user.email.split('@')[0],
-      user.avatar_url
+      String(user.email),
+      typeof user.name === 'string' && user.name.trim() ? user.name.trim() : String(user.email).split('@')[0],
+      typeof user.avatar_url === 'string' ? user.avatar_url : null,
+      { verifiedByServerOAuth: false }
     );
+
+    if (dbUser.status === 'suspended') {
+      return res.status(403).json({ error: 'Your account has been suspended.' });
+    }
+
+    // Never issue an admin session from an unverified client-supplied sync payload
+    if (dbUser.role === 'admin') {
+      return res.status(200).json({ success: true, skipped: true });
+    }
 
     const sessionToken = createSession(dbUser.id, req.headers['user-agent'], req.ip);
     res.cookie(COOKIE_NAME, sessionToken, COOKIE_OPTIONS);
@@ -489,6 +582,167 @@ app.post('/api/auth/google/sync', (req, res) => {
   } catch (err: any) {
     console.error('Google sync error:', err);
     return res.status(500).json({ error: 'Failed to sync Google user' });
+  }
+});
+
+// ==========================================
+// 11. Real Analytics & Telemetry Ingestion
+// ==========================================
+app.post('/api/analytics/pageview', (req, res) => {
+  try {
+    const body = parseBody(req);
+    const routePath = sanitizeRoutePath(body.path);
+    if (!routePath) {
+      return res.status(400).json({ error: 'Invalid route path' });
+    }
+    // Exclude admin routes from public visitor analytics
+    if (routePath === '/admin' || routePath.startsWith('/admin/')) {
+      return res.json({ id: null, skipped: true });
+    }
+
+    const requestHost = (req.headers['x-forwarded-host'] as string || req.headers.host || '').split(',')[0].trim();
+    const { source, referrer } = classifyTrafficSource(body.referrer, body.utmSource, requestHost);
+    const visitorId =
+      typeof body.visitorId === 'string' && /^[a-zA-Z0-9_\-]{8,64}$/.test(body.visitorId)
+        ? body.visitorId
+        : null;
+    const userId = getOptionalUserId(req);
+
+    const id = recordPageView({
+      path: routePath,
+      source,
+      referrer,
+      visitorId,
+      userId,
+    });
+
+    return res.status(201).json({ id });
+  } catch (err) {
+    console.error('Error recording page view:', err);
+    return res.status(500).json({ error: 'Failed to record page view' });
+  }
+});
+
+app.post('/api/analytics/pageview/duration', (req, res) => {
+  try {
+    const body = parseBody(req);
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    const durationMs = Number(body.durationMs);
+    if (!id || !Number.isFinite(durationMs) || durationMs < 0) {
+      return res.status(400).json({ error: 'Invalid duration payload' });
+    }
+    updatePageViewDuration(id, durationMs);
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Error updating page view duration:', err);
+    return res.status(500).json({ error: 'Failed to update duration' });
+  }
+});
+
+app.post('/api/analytics/tool-event', (req, res) => {
+  try {
+    const body = parseBody(req);
+    const tool = typeof body.tool === 'string' ? body.tool.trim().toLowerCase() : '';
+    if (!ALLOWED_TOOLS.has(tool)) {
+      return res.status(400).json({ error: 'Invalid tool identifier' });
+    }
+
+    const actionRaw = typeof body.action === 'string' ? body.action.trim() : '';
+    const action = actionRaw.replace(/[\r\n\t]+/g, ' ').slice(0, 160) || 'Processed document';
+    const fileNameRaw = typeof body.fileName === 'string' ? path.basename(body.fileName.trim()) : '';
+    const fileName = fileNameRaw ? fileNameRaw.slice(0, 120) : null;
+
+    const originalBytes = Number.isFinite(Number(body.originalBytes)) ? Number(body.originalBytes) : 0;
+    const outputBytes = Number.isFinite(Number(body.outputBytes)) ? Number(body.outputBytes) : 0;
+    const durationMs = Number.isFinite(Number(body.durationMs)) ? Number(body.durationMs) : 0;
+    const userId = getOptionalUserId(req);
+
+    const id = recordToolEvent({
+      userId,
+      tool,
+      action,
+      fileName,
+      originalBytes,
+      outputBytes,
+      durationMs,
+    });
+
+    return res.status(201).json({ id });
+  } catch (err) {
+    console.error('Error recording tool event:', err);
+    return res.status(500).json({ error: 'Failed to record tool event' });
+  }
+});
+
+// ==========================================
+// 12. Admin Panel API (Strictly DB-Backed)
+// ==========================================
+app.get('/api/admin/dashboard', requireAdmin, (req, res) => {
+  try {
+    const stats = getAdminDashboardStats();
+    return res.json(stats);
+  } catch (err) {
+    console.error('Admin dashboard error:', err);
+    return res.status(500).json({ error: 'Failed to load dashboard metrics' });
+  }
+});
+
+app.get('/api/admin/users', requireAdmin, (req, res) => {
+  try {
+    const search = typeof req.query.search === 'string' ? req.query.search.slice(0, 100) : '';
+    const users = getAdminUsers(search);
+    return res.json({ users });
+  } catch (err) {
+    console.error('Admin users fetch error:', err);
+    return res.status(500).json({ error: 'Failed to load users' });
+  }
+});
+
+app.patch('/api/admin/users/:id/status', requireAdmin, verifySameOriginForCookieMutation, (req, res) => {
+  try {
+    const targetId = String(req.params.id || '').trim();
+    const status = req.body?.status;
+    if (!targetId || (status !== 'active' && status !== 'suspended')) {
+      return res.status(400).json({ error: 'Invalid user ID or status' });
+    }
+    const actorUser = (req as any).user;
+    const updated = updateUserStatus(targetId, status, actorUser.id);
+    if (!updated) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    return res.json({ user: updated });
+  } catch (err: any) {
+    console.error('Admin user status update error:', err);
+    return res.status(400).json({ error: err.message || 'Failed to update user status' });
+  }
+});
+
+app.delete('/api/admin/users/:id', requireAdmin, verifySameOriginForCookieMutation, (req, res) => {
+  try {
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ error: 'Invalid user ID' });
+    }
+    const actorUser = (req as any).user;
+    const deleted = deleteUserById(targetId, actorUser.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error('Admin delete user error:', err);
+    return res.status(400).json({ error: err.message || 'Failed to delete user' });
+  }
+});
+
+app.get('/api/admin/analytics', requireAdmin, (req, res) => {
+  try {
+    const rawDays = parseInt(String(req.query.days || '30'), 10);
+    const analytics = getAdminAnalytics(rawDays);
+    return res.json(analytics);
+  } catch (err) {
+    console.error('Admin analytics error:', err);
+    return res.status(500).json({ error: 'Failed to load analytics' });
   }
 });
 

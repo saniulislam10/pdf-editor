@@ -6,6 +6,7 @@ import { RotateCw, Download, Loader2, Check, FileText, RefreshCw, Sparkles, Rota
 import confetti from 'canvas-confetti';
 import { formatBytes } from '../utils/utils';
 import { ToolInstructions } from './ToolInstructions';
+import { trackToolEvent } from '../utils/analytics';
 
 export const RotateTool: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
@@ -23,15 +24,29 @@ export const RotateTool: React.FC = () => {
   const handleProcess = async () => {
     if (files.length === 0) return;
     setProcessing(true);
+    const startedAt = performance.now();
     try {
       let buffer = await files[0].arrayBuffer();
+      let rotatedCount = 0;
       // Apply all rotations
       for (const [index, degrees] of Object.entries(rotations)) {
         if (typeof degrees === 'number' && degrees > 0) {
           buffer = await rotatePage(buffer, parseInt(index), degrees);
+          rotatedCount += 1;
         }
       }
       const blob = new Blob([buffer], { type: 'application/pdf' });
+      const durationMs = Math.round(performance.now() - startedAt);
+
+      trackToolEvent({
+        tool: 'rotate',
+        action: `Rotated ${rotatedCount} page${rotatedCount === 1 ? '' : 's'}`,
+        fileName: files[0].name,
+        originalBytes: files[0].size,
+        outputBytes: blob.size,
+        durationMs,
+      });
+
       setResultBlob(blob);
       confetti({
         particleCount: 100,

@@ -5,6 +5,7 @@ import { Type, Download, Loader2, Check, Stamp, FileText, Sliders, ShieldCheck, 
 import confetti from 'canvas-confetti';
 import { formatBytes } from '../utils/utils';
 import { ToolInstructions } from './ToolInstructions';
+import { trackToolEvent } from '../utils/analytics';
 
 export const WatermarkTool: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
@@ -16,6 +17,7 @@ export const WatermarkTool: React.FC = () => {
   const handleWatermark = async () => {
     if (files.length === 0 || !text) return;
     setProcessing(true);
+    const startedAt = performance.now();
     try {
       const buffer = await files[0].arrayBuffer();
       const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
@@ -37,6 +39,17 @@ export const WatermarkTool: React.FC = () => {
 
       const pdfBytes = await pdfDoc.save({ useObjectStreams: false });
       const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const durationMs = Math.round(performance.now() - startedAt);
+
+      trackToolEvent({
+        tool: 'watermark',
+        action: `Added watermark to ${pages.length} page${pages.length === 1 ? '' : 's'}`,
+        fileName: files[0].name,
+        originalBytes: files[0].size,
+        outputBytes: blob.size,
+        durationMs,
+      });
+
       setResultBlob(blob);
       confetti({
         particleCount: 100,

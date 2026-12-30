@@ -27,6 +27,7 @@ import {
 import { cn, formatBytes } from '../utils/utils';
 import confetti from 'canvas-confetti';
 import { ToolInstructions } from './ToolInstructions';
+import { trackToolEvent } from '../utils/analytics';
 
 interface ProcessResult {
   blob: Blob;
@@ -126,6 +127,7 @@ export const SecurityTool: React.FC = () => {
     }
 
     setProcessing(true);
+    const startedAt = performance.now();
     try {
       if (mode === 'protect') {
         const encryptedBytes = await encryptPDF(fileBytes, password, {
@@ -138,6 +140,16 @@ export const SecurityTool: React.FC = () => {
         const blob = new Blob([encryptedBytes], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
         const baseName = files[0].name.replace(/\.pdf$/i, '');
+        const durationMs = Math.round(performance.now() - startedAt);
+
+        trackToolEvent({
+          tool: 'security',
+          action: `Protected PDF with ${algorithm}`,
+          fileName: files[0].name,
+          originalBytes: files[0].size,
+          outputBytes: blob.size,
+          durationMs,
+        });
 
         setResult({
           blob,
@@ -161,6 +173,16 @@ export const SecurityTool: React.FC = () => {
         const blob = new Blob([decryptedBytes], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
         const baseName = files[0].name.replace(/\.pdf$/i, '');
+        const durationMs = Math.round(performance.now() - startedAt);
+
+        trackToolEvent({
+          tool: 'security',
+          action: 'Unlocked password-protected PDF',
+          fileName: files[0].name,
+          originalBytes: files[0].size,
+          outputBytes: blob.size,
+          durationMs,
+        });
 
         setResult({
           blob,

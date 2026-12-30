@@ -6,6 +6,7 @@ import { Trash2, Download, Loader2, Check, FileText, MousePointerClick, ShieldCh
 import confetti from 'canvas-confetti';
 import { formatBytes } from '../utils/utils';
 import { ToolInstructions } from './ToolInstructions';
+import { trackToolEvent } from '../utils/analytics';
 
 export const RemovePagesTool: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
@@ -22,10 +23,22 @@ export const RemovePagesTool: React.FC = () => {
   const handleRemove = async () => {
     if (files.length === 0 || selectedPages.length === 0) return;
     setProcessing(true);
+    const startedAt = performance.now();
     try {
       const buffer = await files[0].arrayBuffer();
       const updatedBuffer = await removePages(buffer, selectedPages);
       const blob = new Blob([updatedBuffer], { type: 'application/pdf' });
+      const durationMs = Math.round(performance.now() - startedAt);
+
+      trackToolEvent({
+        tool: 'remove',
+        action: `Removed ${selectedPages.length} page${selectedPages.length === 1 ? '' : 's'}`,
+        fileName: files[0].name,
+        originalBytes: files[0].size,
+        outputBytes: blob.size,
+        durationMs,
+      });
+
       setResultBlob(blob);
       confetti({
         particleCount: 100,

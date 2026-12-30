@@ -4,6 +4,7 @@ import { ToolInstructions } from './ToolInstructions';
 import { FileImage, Download, Loader2, Check, RefreshCw, FileText, Layers, Sparkles } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { formatBytes, cn } from '../utils/utils';
+import { trackToolEvent } from '../utils/analytics';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.mjs?url';
 
@@ -35,6 +36,7 @@ export const PdfToJpgTool: React.FC = () => {
     const processPdfToJpg = async () => {
       setLoading(true);
       setProgress('Reading PDF document...');
+      const startedAt = performance.now();
       try {
         const buffer = await file.arrayBuffer();
         const loadingTask = pdfjsLib.getDocument({ data: buffer });
@@ -72,6 +74,17 @@ export const PdfToJpgTool: React.FC = () => {
         }
 
         if (isMounted) {
+          const durationMs = Math.round(performance.now() - startedAt);
+          const totalOutputBytes = results.reduce((acc, r) => acc + r.blob.size, 0);
+          trackToolEvent({
+            tool: 'pdf-to-jpg',
+            action: `Converted ${results.length} page${results.length === 1 ? '' : 's'} to JPG (${quality}x)`,
+            fileName: file.name,
+            originalBytes: file.size,
+            outputBytes: totalOutputBytes,
+            durationMs,
+          });
+
           setPages(results);
           setSelectedPages(results.map(r => r.pageNumber));
           setLoading(false);

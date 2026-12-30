@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import { db, UserRow, SessionRow } from './db';
+import { db, UserRow } from './db';
 
 // 7 days session duration
 const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -13,7 +13,23 @@ export interface SanitizedUser {
   name: string;
   avatar_url: string | null;
   provider: 'email' | 'google';
+  role: 'user' | 'admin';
+  status: 'active' | 'suspended';
+  last_login_at: number | null;
   created_at: number;
+}
+
+export function getConfiguredAdminEmails(): string[] {
+  const raw = process.env.ADMIN_EMAIL || '';
+  return raw
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isConfiguredAdminEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  return getConfiguredAdminEmails().includes(normalized);
 }
 
 export function sanitizeUser(user: UserRow): SanitizedUser {
@@ -23,6 +39,9 @@ export function sanitizeUser(user: UserRow): SanitizedUser {
     name: user.name,
     avatar_url: user.avatar_url,
     provider: user.provider,
+    role: user.role === 'admin' ? 'admin' : 'user',
+    status: user.status === 'suspended' ? 'suspended' : 'active',
+    last_login_at: user.last_login_at ?? null,
     created_at: user.created_at,
   };
 }
@@ -50,12 +69,27 @@ export function findUserByGoogleId(googleId: string): UserRow | undefined {
   return stmt.get(googleId) as UserRow | undefined;
 }
 
+export function syncAdminRoleForVerifiedUser(user: UserRow): UserRow {
+  if (isConfiguredAdminEmail(user.email) && user.role !== 'admin') {
+    const now = Date.now();
+    db.prepare("UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?").run(now, user.id);
+    return findUserById(user.id) || user;
+  }
+  return user;
+}
+
+export function touchUserLastLogin(userId: string): void {
+  const now = Date.now();
+  db.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?').run(now, now, userId);
+}
+
 export async function createUserWithEmail(
   name: string,
   email: string,
   passwordPlain: string
 ): Promise<UserRow> {
-  const existing = findUserByEmail(email);
+  const normalizedEmail = email.trim().toLowerCase();
+  const existing = findUserByEmail(normalizedEmail);
   if (existing) {
     if (existing.provider === 'google') {
       throw new Error('An account with this email already exists via Google Sign In. Please sign in with Google.');
@@ -66,13 +100,14 @@ export async function createUserWithEmail(
   const userId = 'usr_' + crypto.randomBytes(16).toString('hex');
   const passwordHash = await hashPassword(passwordPlain);
   const now = Date.now();
+  const role: 'user' | 'admin' = isConfiguredAdminEmail(normalizedEmail) ? 'admin' : 'user';
 
   const stmt = db.prepare(`
-    INSERT INTO users (id, email, name, password_hash, avatar_url, provider, google_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, NULL, 'email', NULL, ?, ?)
+    INSERT INTO users (id, email, name, password_hash, avatar_url, provider, google_id, role, status, last_login_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, NULL, 'email', NULL, ?, 'active', ?, ?, ?)
   `);
 
-  stmt.run(userId, email.trim().toLowerCase(), name.trim(), passwordHash, now, now);
+  stmt.run(userId, normalizedEmail, name.trim(), passwordHash, role, now, now, now);
 
   const newUser = findUserById(userId);
   if (!newUser) throw new Error('Failed to create user record');
@@ -83,40 +118,50 @@ export function createOrUpdateGoogleUser(
   googleId: string,
   email: string,
   name: string,
-  avatarUrl?: string | null
+  avatarUrl?: string | null,
+  options: { verifiedByServerOAuth?: boolean } = {}
 ): UserRow {
   const now = Date.now();
+  const normalizedEmail = email.trim().toLowerCase();
+  const allowAdminPromotion = Boolean(options.verifiedByServerOAuth);
+
   // 1. Check if user with this google_id already exists
-  let user = findUserByGoogleId(googleId);
+  let user = googleId ? findUserByGoogleId(googleId) : undefined;
   if (user) {
-    // Update name or avatar if changed
     const updateStmt = db.prepare(`
-      UPDATE users SET name = ?, avatar_url = COALESCE(?, avatar_url), updated_at = ?
+      UPDATE users SET name = ?, avatar_url = COALESCE(?, avatar_url), last_login_at = ?, updated_at = ?
       WHERE id = ?
     `);
-    updateStmt.run(name, avatarUrl || null, now, user.id);
-    return findUserById(user.id)!;
+    updateStmt.run(name, avatarUrl || null, now, now, user.id);
+    const updated = findUserById(user.id)!;
+    return allowAdminPromotion ? syncAdminRoleForVerifiedUser(updated) : updated;
   }
 
   // 2. Check if user with this email exists
-  user = findUserByEmail(email);
+  user = findUserByEmail(normalizedEmail);
   if (user) {
-    // Link Google account to this user
-    const linkStmt = db.prepare(`
-      UPDATE users SET google_id = ?, avatar_url = COALESCE(avatar_url, ?), updated_at = ?
-      WHERE id = ?
-    `);
-    linkStmt.run(googleId, avatarUrl || null, now, user.id);
-    return findUserById(user.id)!;
+    // Only link Google account automatically when verified by server-side OAuth
+    // or when the existing account is already a Google account matching email.
+    if (allowAdminPromotion) {
+      const linkStmt = db.prepare(`
+        UPDATE users SET google_id = COALESCE(google_id, ?), avatar_url = COALESCE(avatar_url, ?), last_login_at = ?, updated_at = ?
+        WHERE id = ?
+      `);
+      linkStmt.run(googleId || null, avatarUrl || null, now, now, user.id);
+      const updated = findUserById(user.id)!;
+      return syncAdminRoleForVerifiedUser(updated);
+    }
+    return user;
   }
 
   // 3. Create new user with Google provider
   const userId = 'usr_' + crypto.randomBytes(16).toString('hex');
+  const role: 'user' | 'admin' = allowAdminPromotion && isConfiguredAdminEmail(normalizedEmail) ? 'admin' : 'user';
   const insertStmt = db.prepare(`
-    INSERT INTO users (id, email, name, password_hash, avatar_url, provider, google_id, created_at, updated_at)
-    VALUES (?, ?, ?, NULL, ?, 'google', ?, ?, ?)
+    INSERT INTO users (id, email, name, password_hash, avatar_url, provider, google_id, role, status, last_login_at, created_at, updated_at)
+    VALUES (?, ?, ?, NULL, ?, 'google', ?, ?, 'active', ?, ?, ?)
   `);
-  insertStmt.run(userId, email.trim().toLowerCase(), name.trim(), avatarUrl || null, googleId, now, now);
+  insertStmt.run(userId, normalizedEmail, name.trim(), avatarUrl || null, googleId || null, role, now, now, now);
 
   return findUserById(userId)!;
 }
@@ -132,6 +177,7 @@ export function createSession(userId: string, userAgent?: string, ip?: string): 
   `);
   stmt.run(token, userId, expiresAt, now, userAgent || null, ip || null);
 
+  touchUserLastLogin(userId);
   return token;
 }
 
@@ -148,6 +194,7 @@ export function getSessionUser(token: string): SanitizedUser | null {
 
   const user = stmt.get(token, now) as UserRow | undefined;
   if (!user) return null;
+  if (user.status === 'suspended') return null;
 
   return sanitizeUser(user);
 }
