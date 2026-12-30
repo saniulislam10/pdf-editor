@@ -23,7 +23,8 @@ import {
   User as UserIcon,
   LogOut,
   ScanText,
-  PenTool
+  PenTool,
+  Server
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './utils/utils';
@@ -35,6 +36,8 @@ import { RotateTool } from './components/RotateTool';
 import { ConvertTool } from './components/ConvertTool';
 import { SecurityTool } from './components/SecurityTool';
 import { WatermarkTool } from './components/WatermarkTool';
+import { PdfToJpgTool } from './components/PdfToJpgTool';
+import { AdminPanel } from './components/AdminPanel';
 import { PDFEditor } from './components/PDFEditor';
 import { FileUpload } from './components/FileUpload';
 import { ToolInstructions } from './components/ToolInstructions';
@@ -45,14 +48,33 @@ import { UserProfile } from './components/UserProfile';
 import { NotFound } from './components/NotFound';
 import { useAuth } from './context/AuthContext';
 
-type ToolType = 'home' | 'compress' | 'merge' | 'split' | 'remove' | 'edit' | 'rotate' | 'convert' | 'security' | 'watermark' | 'account' | 'not-found';
+type ToolType = 'home' | 'compress' | 'merge' | 'split' | 'remove' | 'edit' | 'rotate' | 'convert' | 'pdf-to-jpg' | 'security' | 'watermark' | 'account' | 'admin' | 'admin-users' | 'admin-analytics' | 'not-found';
 
 const getToolFromPath = (pathname: string): ToolType => {
   const clean = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
   if (!clean || clean === 'home') return 'home';
-  const validTools: ToolType[] = ['compress', 'merge', 'split', 'remove', 'edit', 'rotate', 'convert', 'security', 'watermark', 'account'];
-  if (validTools.includes(clean as ToolType)) {
-    return clean as ToolType;
+  if (clean === 'admin') return 'admin';
+  if (clean === 'admin/users' || clean === 'admin-users') return 'admin-users';
+  if (clean === 'admin/analytics' || clean === 'admin-analytics') return 'admin-analytics';
+  if (clean.startsWith('admin')) return 'admin';
+
+  const validTools: Record<string, ToolType> = {
+    'compress': 'compress',
+    'merge': 'merge',
+    'split': 'split',
+    'remove': 'remove',
+    'edit': 'edit',
+    'rotate': 'rotate',
+    'convert': 'convert',
+    'pdf-to-jpg': 'pdf-to-jpg',
+    'pdftojpg': 'pdf-to-jpg',
+    'security': 'security',
+    'watermark': 'watermark',
+    'account': 'account',
+  };
+
+  if (validTools[clean]) {
+    return validTools[clean];
   }
   return 'not-found';
 };
@@ -152,6 +174,7 @@ export default function App() {
     { id: 'edit', name: 'Edit PDF', icon: <Type className="w-6 h-6" />, description: 'Directly edit existing text, add or remove words, and modify pages.', color: 'bg-red-600' },
     { id: 'rotate', name: 'Rotate PDF', icon: <RotateCw className="w-6 h-6" />, description: 'Rotate pages to the correct orientation.', color: 'bg-red-600' },
     { id: 'convert', name: 'JPG to PDF', icon: <FileImage className="w-6 h-6" />, description: 'Convert images to a single PDF document.', color: 'bg-red-600' },
+    { id: 'pdf-to-jpg', name: 'PDF to JPG', icon: <FileImage className="w-6 h-6" />, description: 'Extract pages from PDF and save as high-quality JPG images.', color: 'bg-red-600' },
     { id: 'watermark', name: 'Watermark', icon: <Stamp className="w-6 h-6" />, description: 'Add text watermarks to your PDF pages.', color: 'bg-red-600' },
     { id: 'security', name: 'Security', icon: <Lock className="w-6 h-6" />, description: 'Protect with password or unlock your PDF.', color: 'bg-red-600' },
   ];
@@ -180,6 +203,14 @@ export default function App() {
       setCurrentPath('/account');
       return;
     }
+    if (toolId === 'admin' || toolId === 'admin-users' || toolId === 'admin-analytics') {
+      setActiveTool(toolId);
+      const subPath = toolId === 'admin-users' ? '/admin/users' : toolId === 'admin-analytics' ? '/admin/analytics' : '/admin';
+      window.history.pushState(null, '', subPath);
+      setCurrentPath(subPath);
+      return;
+    }
+
     // Strict requirement: Users must login to use any tool
     if (!user) {
       setPendingTool(toolId);
@@ -189,8 +220,10 @@ export default function App() {
     }
     setActiveTool(toolId);
     if (toolId !== 'edit') setEditorFile(null);
-    window.history.pushState(null, '', `/${toolId}`);
-    setCurrentPath(`/${toolId}`);
+
+    const routePath = toolId === 'pdf-to-jpg' ? '/pdf-to-jpg' : `/${toolId}`;
+    window.history.pushState(null, '', routePath);
+    setCurrentPath(routePath);
   };
 
   const renderTool = () => {
@@ -246,8 +279,22 @@ export default function App() {
       case 'remove': return <RemovePagesTool />;
       case 'rotate': return <RotateTool />;
       case 'convert': return <ConvertTool />;
+      case 'pdf-to-jpg': return <PdfToJpgTool />;
       case 'security': return <SecurityTool />;
       case 'watermark': return <WatermarkTool />;
+      case 'admin':
+      case 'admin-users':
+      case 'admin-analytics':
+        return (
+          <AdminPanel
+            currentSubPath={currentPath}
+            onNavigateSubPath={(subPath) => {
+              window.history.pushState(null, '', subPath);
+              setCurrentPath(subPath);
+              setActiveTool(getToolFromPath(subPath));
+            }}
+          />
+        );
       case 'not-found':
         return (
           <NotFound
@@ -386,6 +433,18 @@ export default function App() {
                         >
                           <UserIcon className="w-4 h-4 text-zinc-400" />
                           <span>My Account</span>
+                        </button>
+
+                        <button
+                          id="admin-panel-menu-item"
+                          onClick={() => {
+                            handleSelectTool('admin');
+                            setIsUserDropdownOpen(false);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer text-left"
+                        >
+                          <Server className="w-4 h-4 text-red-600" />
+                          <span>Admin Panel</span>
                         </button>
 
                         <div className="my-1 border-t border-zinc-100 dark:border-zinc-800" />
@@ -712,7 +771,15 @@ export default function App() {
             </div>
           </div>
           <div className="mt-8 text-center text-xs text-zinc-400">
-            © 2026 PDFCraft. All rights reserved. Built with precision.
+            © 2026 PDFCraft. All rights reserved. Designed & Developed by{' '}
+            <a 
+              href="https://saniulislam.com" 
+              target="_blank" 
+              rel="noopener noreferrer"
+              className="font-bold text-zinc-700 dark:text-zinc-300 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+            >
+              Saniul Islam
+            </a>
           </div>
         </div>
       </footer>
